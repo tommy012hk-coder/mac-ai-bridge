@@ -12,6 +12,7 @@ Supported targets:
 | Microsoft Copilot | `copilot` | `/Applications/Copilot.app` |
 | GitHub Copilot Chat | `vscode` | `/Applications/Visual Studio Code.app` |
 | Gemini | `gemini` | `/Applications/Gemini.app` |
+| Grok Bot | `grokbot` | `/Applications/Grok Bot.app` |
 
 ## Requirements and permissions
 
@@ -22,6 +23,10 @@ Supported targets:
   run may request these permissions.
 - In VS Code, have a workspace open and GitHub Copilot Chat available. The
   bridge opens Chat with VS Code's `Control+Command+I` shortcut.
+- The `grokbot` target uses the `agent-desktop` CLI (1.1.0+, typically
+  `~/.local/bin/agent-desktop`) and Accessibility to drive Grok Bot.app. It
+  does not use gbot, ask_grok, or AI provider APIs. The default chat is Lulu;
+  pass `--chat` or JSON `"chat"` to choose another bot chat.
 
 Gemini and VS Code retain the original visible-window OCR path and do not
 require AX text fields. VS Code Chat uses the shortcut above; Gemini uses the
@@ -75,6 +80,8 @@ From the project directory:
 python3 -m mac_ai_bridge ask copilot "Summarize the latest release notes"
 python3 -m mac_ai_bridge ask vscode "Explain the current file"
 python3 -m mac_ai_bridge ask gemini "Suggest three names for a project"
+python3 -m mac_ai_bridge ask grokbot "Summarize the last reply"
+python3 -m mac_ai_bridge ask grokbot --chat Lulu "Please reply with PONG"
 ```
 
 ## Local HTTP bridge
@@ -94,7 +101,8 @@ curl -sS http://127.0.0.1:8765/ask \
 ```
 
 `app` is optional and defaults to `copilot`; allowed values are `copilot`,
-`vscode`, and `gemini`. `GET /health` reports the available targets. Requests
+`vscode`, `gemini`, and `grokbot`. For `grokbot`, optional `"chat"` selects the
+bot chat (default Lulu). `GET /health` reports the available targets. Requests
 are limited to 8,000 prompt characters and 16 KiB total body size.
 
 The server accepts requests only over loopback and never logs prompt or reply

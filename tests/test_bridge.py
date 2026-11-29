@@ -75,7 +75,7 @@ class HttpTests(unittest.TestCase):
         with urlopen(request) as response:
             self.assertEqual(response.headers.get_content_type(), "text/plain")
             self.assertEqual(response.read().decode(), "sample response")
-        ask_mock.assert_called_once_with("gemini", "Hello")
+        ask_mock.assert_called_once_with("gemini", "Hello", chat=None)
 
     def test_post_ask_rejects_unknown_app(self):
         body = json.dumps({"app": "other", "prompt": "Hello"}).encode()
@@ -92,7 +92,7 @@ class HttpTests(unittest.TestCase):
     def test_health_lists_available_apps(self):
         with urlopen(f"{self.url}/health") as response:
             data = json.loads(response.read())
-        self.assertEqual(data["apps"], ["copilot", "gemini", "vscode"])
+        self.assertEqual(data["apps"], ["copilot", "gemini", "grokbot", "vscode"])
 
     @patch("mac_ai_bridge.server.ask", side_effect=BridgeError("Screen Recording permission is required"))
     def test_post_ask_reports_ui_permission_errors(self, _ask_mock):

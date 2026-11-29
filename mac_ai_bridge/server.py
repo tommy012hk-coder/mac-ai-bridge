@@ -59,8 +59,12 @@ class BridgeHandler(BaseHTTPRequestHandler):
         if len(prompt) > MAX_PROMPT_LENGTH:
             self.send_error(413, f"prompt must be at most {MAX_PROMPT_LENGTH} characters")
             return
+        chat = request.get("chat")
+        if chat is not None and not isinstance(chat, str):
+            self.send_error(400, "chat must be a string")
+            return
         try:
-            response = ask(app, prompt)
+            response = ask(app, prompt, chat=chat)
         except BridgeError as exc:
             self._send_json(502, {"error": str(exc)})
             return

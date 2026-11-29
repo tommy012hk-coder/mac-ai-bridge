@@ -42,6 +42,12 @@ APPS = {
         bundle_id="com.google.GeminiMacOS",
         process="Gemini",
     ),
+    "grokbot": App(
+        name="Grok Bot",
+        path=Path("/Applications/Grok Bot.app"),
+        bundle_id="com.anysphere.sand",
+        process="Grok Bot",
+    ),
 }
 
 
@@ -49,7 +55,7 @@ class BridgeError(RuntimeError):
     """An expected error while invoking a local app."""
 
 
-def ask(app_name: str, prompt: str) -> str:
+def ask(app_name: str, prompt: str, *, chat: str | None = None) -> str:
     """Submit a prompt and read its visible reply without requiring AX text fields."""
     if app_name not in APPS:
         raise BridgeError(f"Unsupported app: {app_name}")
@@ -57,6 +63,12 @@ def ask(app_name: str, prompt: str) -> str:
         raise BridgeError("Prompt must be a non-empty string")
     if len(prompt) > MAX_PROMPT_LENGTH:
         raise BridgeError(f"Prompt must be at most {MAX_PROMPT_LENGTH} characters")
+    if app_name == "grokbot":
+        from .grokbot import ask_grokbot
+
+        return ask_grokbot(prompt, chat=chat)
+    if chat is not None:
+        raise BridgeError("chat is only supported for the grokbot target")
     if not NATIVE_HELPER.is_file():
         raise BridgeError(f"Native UI helper was not found: {NATIVE_HELPER}")
 

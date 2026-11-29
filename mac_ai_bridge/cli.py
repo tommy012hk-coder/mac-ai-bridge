@@ -18,6 +18,11 @@ def main(argv: list[str] | None = None) -> int:
     ask_parser = commands.add_parser("ask", help="send a prompt to a local app")
     ask_parser.add_argument("app", choices=sorted(APPS))
     ask_parser.add_argument("prompt")
+    ask_parser.add_argument(
+        "--chat",
+        default=None,
+        help="Grok Bot chat to use (default: Lulu). Only valid with grokbot.",
+    )
     serve_parser = commands.add_parser("serve", help="start the loopback HTTP bridge")
     serve_parser.add_argument("--host", default="127.0.0.1")
     serve_parser.add_argument("--port", type=int, default=8765)
@@ -25,7 +30,7 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "ask":
         try:
-            print(ask(args.app, args.prompt))
+            print(ask(args.app, args.prompt, chat=args.chat))
         except BridgeError as exc:
             print(f"mac-ai-bridge: {exc}", file=sys.stderr)
             return 1
