@@ -23,14 +23,49 @@ Supported targets:
 - In VS Code, have a workspace open and GitHub Copilot Chat available. The
   bridge opens Chat with VS Code's `Control+Command+I` shortcut.
 
-The bridge does not require `AXTextField` or `AXTextArea`, which some Electron
-and WebView apps do not expose. It activates the app, opens VS Code Chat with
-the shortcut above (or clicks near the bottom of Copilot/Gemini), pastes the
-prompt using macOS keyboard events, and reads the visible window with on-device
-OCR until its text stabilizes. App layout changes, hidden windows, denied
-permissions, or replies outside the visible window produce an explicit error.
-Clipboard contents are restored after pasting. The bridge does not bypass
-sign-in, subscriptions, or app access controls.
+Gemini and VS Code retain the original visible-window OCR path and do not
+require AX text fields. VS Code Chat uses the shortcut above; Gemini uses the
+original bottom-of-window click. Those paths cannot guarantee offscreen reply
+completeness. Clipboard contents are restored after pasting. The bridge does not
+bypass sign-in, subscriptions, or app access controls.
+
+### M365 Copilot capture
+
+A fresh-generation acceptance test passed on 24 November 2026 for one long-reply
+case. That is not a universal reliability claim, and the Python wrapper does not
+expose whether Copy or OCR produced the captured text.
+
+Only bundle ID `com.microsoft.m365copilot` uses the new capture path. It requires
+existing Accessibility access, exactly one app window, an empty semantically
+identified message input, and the observed `You said:` / `Copilot said:` turn
+boundaries (Traditional Chinese and English response-copy/input control labels).
+Unexpected layouts/localizations fail explicitly rather than guessing coordinates.
+
+- A new assistant turn must follow the exact submitted prompt. Loading-only
+  output gets a 20-second grace period, then an error, never a successful answer.
+- Real text must stabilize for eight seconds, expose a response Copy control,
+  and not expose a recognized Stop-generating control. The overall reply deadline
+  is 180 seconds; a changing or unverifiable reply is an error.
+- Capture tries the response's Copy control (saving/restoring all clipboard
+  types), then full AX text. Complete AX title and body text must agree; Copy
+  must agree too if used. AX output retains paragraphs and list markers.
+- The conservative OCR fallback scrolls semantically identified reply text,
+  crops to the response body, requires high confidence and exact page overlap,
+  and checks the entire stitched result against the AX boundary. It **never**
+  claims OCR-only completeness when no authoritative boundary is available.
+  Screen Recording is needed only for that fallback; no new permissions are
+  requested by the Copilot path.
+
+Read the current completed response without submitting a prompt (no app
+activation; Copy is attempted only while Copilot is already foreground):
+
+```sh
+/usr/bin/swift mac_ai_bridge/macos_ui.swift --copilot-read-existing
+```
+
+This diagnostic emits response evidence and a clipboard-restoration check, not
+an end-to-end test of a newly generated reply. Native regression fixtures run
+without opening apps or contacting an AI service.
 
 ## CLI
 
