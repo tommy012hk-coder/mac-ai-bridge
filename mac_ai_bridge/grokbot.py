@@ -79,6 +79,10 @@ SIDEBAR_CHROME = frozenset(
         "Minimize",
     }
 )
+# Group chats: replies are labelled with each member bot's name (for example
+# "Lulu PONG" or "Ben · Assignment PONG"), never with the group title.
+# Inspected live 30 Nov 2026 (Asia/Hong_Kong).
+GROUP_CHATS = frozenset({"CIVL6077 GI Assignment", "CIVL6004 Soil Assignment"})
 APP_DISPLAY_NAME = "Grok Bot"
 APP_PATH = Path("/Applications/Grok Bot.app")
 BUNDLE_ID = "com.anysphere.sand"
@@ -209,6 +213,29 @@ def _is_status_name(chat: str, name: str) -> bool:
     return name.startswith(f"{chat} 已回覆") or name.startswith("已傳訊息給")
 
 
+def _member_authors() -> list[str]:
+    names = {name for name in CHAT_ALIASES.values() if name not in GROUP_CHATS}
+    return sorted(names, key=len, reverse=True)
+
+
+def _author_reply(name: str, chat: str) -> str | None:
+    """Return reply text if this article is a reply in ``chat``.
+
+    One-on-one chats label replies with the chat title. Group chats label
+    them with the member bot's name, so return "Member: text" there.
+    """
+    authors = _member_authors() if chat in GROUP_CHATS else [chat]
+    for author in authors:
+        prefix = f"{author} "
+        if not name.startswith(prefix):
+            continue
+        if _is_timestamp_name(author, name) or _is_status_name(author, name):
+            return None
+        text = name[len(prefix):].strip()
+        return f"{author}: {text}" if chat in GROUP_CHATS else text
+    return None
+
+
 def _reply_from_articles(articles: list[str], chat: str, prompt: str) -> str | None:
     user_index = -1
     for index, name in enumerate(articles):
@@ -219,13 +246,10 @@ def _reply_from_articles(articles: list[str], chat: str, prompt: str) -> str | N
     later = articles[user_index + 1:]
     if any(name.startswith("你 ") or name.startswith("你") for name in later):
         return None
-    prefix = f"{chat} "
     for name in later:
-        if not name.startswith(prefix):
-            continue
-        if _is_timestamp_name(chat, name) or _is_status_name(chat, name):
-            continue
-        return name[len(prefix):].strip()
+        reply = _author_reply(name, chat)
+        if reply:
+            return reply
     return None
 
 
@@ -302,13 +326,10 @@ def _chat_from_button(name: str) -> str | None:
 
 
 def _last_reply_from_articles(articles: list[str], chat: str) -> str | None:
-    prefix = f"{chat} "
     for name in reversed(articles):
-        if not name.startswith(prefix):
-            continue
-        if _is_timestamp_name(chat, name) or _is_status_name(chat, name):
-            continue
-        return name[len(prefix) :].strip()
+        reply = _author_reply(name, chat)
+        if reply:
+            return reply
     return None
 
 
@@ -432,7 +453,13 @@ def ask_grokbot(
         raise BridgeError("The Grok Bot prompt was not sent")
 
     while time.monotonic() <= deadline:
-        articles = find("--role", "article")
+        try:
+            articles = find("--role", "article")
+        except BridgeError:
+            # agent-desktop can return "Locator traversal returned incomplete
+            # evidence" while a reply is streaming in; keep polling.
+            sleep(0.5)
+            continue
         names = [
             item.get("name")
             for item in _matches(articles)

@@ -53,6 +53,31 @@ class ReplyParsingTests(unittest.TestCase):
         )
 
 
+    def test_group_chat_reply_is_labelled_with_member_name(self):
+        # Live 30 Nov 2026: group replies say "Lulu PONG", never the group title.
+        prompt = "full trial for CIVL6004 Soil Assignment. Please reply with PONG only."
+        articles = [
+            "Lulu older group reply",
+            "你 上午10:58:44",
+            f"你 {prompt}",
+            "Vera · Counter Checker 上午10:58:54",
+            "Vera · Counter Checker PONG",
+            "Peter · Research PONG",
+        ]
+        self.assertEqual(
+            _reply_from_articles(articles, "CIVL6004 Soil Assignment", prompt),
+            "Vera · Counter Checker: PONG",
+        )
+        self.assertEqual(
+            _last_reply_from_articles(articles, "CIVL6077 GI Assignment"),
+            "Peter · Research: PONG",
+        )
+
+    def test_one_to_one_chat_ignores_other_bot_names(self):
+        articles = ["你 ping", "Lulu PONG"]
+        self.assertIsNone(_reply_from_articles(articles, "Drill · ChatGPT", "ping"))
+
+
 class FakeDesktop:
     def __init__(self, heading="Lulu", composer="\n", articles=None, windows=None):
         self.heading = heading
@@ -191,6 +216,35 @@ class AskGrokbotTests(unittest.TestCase):
         self.assertNotIn("type", commands)
         set_value = next(call for call in desktop.calls if call[0] == "set-value")
         self.assertEqual(set_value[1:], ["@composer", "please reply with PONG"])
+
+    def test_transient_find_failure_while_polling_is_retried(self):
+        desktop = FakeDesktop(heading="Lulu", composer="\n")
+        desktop.primed_reply("please reply with PONG", "PONG")
+        failures = {"left": 1}
+
+        def runner(args):
+            if (
+                desktop._sent
+                and args[0] == "find"
+                and "article" in args
+                and failures["left"]
+            ):
+                failures["left"] -= 1
+                return {
+                    "ok": False,
+                    "error": {"message": "Locator traversal returned incomplete evidence"},
+                }
+            return desktop(args)
+
+        reply = ask_grokbot(
+            "please reply with PONG",
+            runner=runner,
+            open_app=lambda _path: None,
+            sleep=lambda _seconds: None,
+            timeout_seconds=5,
+        )
+        self.assertEqual(reply, "PONG")
+        self.assertEqual(failures["left"], 0)
 
     def test_switches_from_another_chat_before_sending(self):
         desktop = FakeDesktop(heading="Mac-Bridge", composer="\n")

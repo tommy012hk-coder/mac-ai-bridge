@@ -23,3 +23,9 @@ Lessons that should stay true for later work on this repo.
   `PONG`) and must not look like a user request to a teammate.
 - When a mistake is found, encode the lesson here or in a test so that class
   of mistake cannot recur.
+
+## Lessons (rule 14)
+
+- 2026-11-30 full live trial: group chats (`CIVL6077 GI Assignment`, `CIVL6004 Soil Assignment`) label replies with each member bot's name (`Lulu PONG`, `Vera · Counter Checker PONG`), never the group title, so `ask`/`read` timed out. Groups are listed in `GROUP_CHATS`; replies there come back as `Member: text`. Add any new group chat to `GROUP_CHATS` after checking the live article names. Covered by `test_group_chat_reply_is_labelled_with_member_name`.
+- agent-desktop can return `Locator traversal returned incomplete evidence` while a reply streams in; the reply poll retries instead of failing. Covered by `test_transient_find_failure_while_polling_is_retried`.
+- Never live-ping your own chat (Cheese) from inside a running turn: the reply cannot arrive until that turn ends, so the ask just times out.
