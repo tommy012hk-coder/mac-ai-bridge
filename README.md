@@ -26,7 +26,8 @@ Supported targets:
 - The `grokbot` target uses the `agent-desktop` CLI (1.1.0+, typically
   `~/.local/bin/agent-desktop`) and Accessibility to drive Grok Bot.app. It
   does not use gbot, ask_grok, or AI provider APIs. The default chat is Lulu;
-  pass `--chat` or JSON `"chat"` to choose another bot chat.
+  pass `--chat` or JSON `"chat"` (a sidebar name or short alias such as
+  `lulu` or `drill`) to choose another bot chat.
 
 Gemini and VS Code retain the original visible-window OCR path and do not
 require AX text fields. VS Code Chat uses the shortcut above; Gemini uses the
@@ -80,8 +81,87 @@ From the project directory:
 python3 -m mac_ai_bridge ask copilot "Summarize the latest release notes"
 python3 -m mac_ai_bridge ask vscode "Explain the current file"
 python3 -m mac_ai_bridge ask gemini "Suggest three names for a project"
-python3 -m mac_ai_bridge ask grokbot "Summarize the last reply"
-python3 -m mac_ai_bridge ask grokbot --chat Lulu "Please reply with PONG"
+python3 -m mac_ai_bridge ask grokbot "Please reply with PONG"
+python3 -m mac_ai_bridge ask grokbot --chat lulu "Please reply with PONG"
+python3 -m mac_ai_bridge ask grokbot --chat drill "Please reply with PONG"
+python3 -m mac_ai_bridge list-chats
+python3 -m mac_ai_bridge read grokbot --chat drill
+```
+
+### Grok Bot aliases
+
+`--chat`, JSON `"chat"`, and `MAC_AI_BRIDGE_GROKBOT_CHAT` accept a short alias
+or the exact sidebar title. Aliases are case-insensitive. Names were taken from
+the live Grok Bot sidebar on 30 November 2026 (Asia/Hong_Kong).
+
+| Alias | Sidebar chat |
+| --- | --- |
+| `lulu` | Lulu |
+| `drill` | Drill · ChatGPT |
+| `joe` | Joe · ICE Chartership |
+| `mary` | Mary · Engineering Work |
+| `wes` | Wes · WhatsApp |
+| `apps` | Apps · Form Filler |
+| `john` | John · HKU Master |
+| `clarity` | Clarity · Engineer Explainer |
+| `ben` | Ben · Assignment |
+| `peter` | Peter · Research |
+| `mac-bridge` / `macbridge` | Mac-Bridge |
+| `cheese` | Cheese · Mac Opencode |
+| `ken` | Ken · Github Coding |
+| `routinizer` | Routinizer |
+| `gem` | GEM · Gemini, Copilot, AI Agents |
+| `vera` | Vera · Counter Checker |
+| `cloud` / `claude` | Cloud · Claude |
+| `m365` / `m365-copilot` | M365 Copilot · Mac Direct |
+| `github-copilot` / `gh-copilot` | GitHub Copilot · Mac Direct |
+| `coach` | Coach |
+| `richard` | Richard · Expense Manager |
+| `14d` / `homekit` | 14D · Homekit |
+| `civl6077` | CIVL6077 GI Assignment |
+| `civl6004` | CIVL6004 Soil Assignment |
+
+The default chat is Lulu. The send path is `agent-desktop` `set-value` into
+`提示詞`, then a click on `傳送訊息`. The bridge waits for the new
+Accessibility article from that chat and returns the reply. `list-chats` and
+`read` do not send a message. `copilot` is not an alias, because M365 Copilot
+and GitHub Copilot are different chats.
+
+### Codex / Drill usage
+
+On the Mac mini, Codex (Drill's primary local route) should call this CLI or
+the loopback HTTP bridge — not gbot or ask_grok. Run the commands from
+`/Users/tommy/Projects/mac-ai-bridge`, with `agent-desktop` on `PATH` or at
+`~/.local/bin/agent-desktop`. The process needs Accessibility access.
+
+Message Lulu (the default chat):
+
+```sh
+python3 -m mac_ai_bridge ask grokbot "Please reply with PONG"
+python3 -m mac_ai_bridge ask grokbot --chat lulu "Please reply with PONG"
+```
+
+Message Drill's chat (`--chat drill` or the full sidebar name
+`Drill · ChatGPT`):
+
+```sh
+python3 -m mac_ai_bridge ask grokbot --chat drill "Please reply with PONG"
+python3 -m mac_ai_bridge ask grokbot --chat "Drill · ChatGPT" "Please reply with PONG"
+```
+
+Equivalent HTTP, after `python3 -m mac_ai_bridge serve`:
+
+```sh
+curl -sS http://127.0.0.1:8765/ask \
+  -H 'Content-Type: application/json' \
+  -d '{"app":"grokbot","chat":"lulu","prompt":"Please reply with PONG"}'
+
+curl -sS http://127.0.0.1:8765/ask \
+  -H 'Content-Type: application/json' \
+  -d '{"app":"grokbot","chat":"drill","prompt":"Please reply with PONG"}'
+
+curl -sS http://127.0.0.1:8765/chats
+curl -sS 'http://127.0.0.1:8765/read?chat=drill'
 ```
 
 ## Local HTTP bridge
@@ -102,8 +182,10 @@ curl -sS http://127.0.0.1:8765/ask \
 
 `app` is optional and defaults to `copilot`; allowed values are `copilot`,
 `vscode`, `gemini`, and `grokbot`. For `grokbot`, optional `"chat"` selects the
-bot chat (default Lulu). `GET /health` reports the available targets. Requests
-are limited to 8,000 prompt characters and 16 KiB total body size.
+bot chat or alias (default Lulu). `GET /health` reports the available targets.
+`GET /chats` lists visible Grok Bot sidebar chats. `GET /read?chat=drill`
+returns the last visible reply in that chat without sending. Requests are
+limited to 8,000 prompt characters and 16 KiB total body size.
 
 The server accepts requests only over loopback and never logs prompt or reply
 content. It has no authentication, so any process on this Mac can use it while

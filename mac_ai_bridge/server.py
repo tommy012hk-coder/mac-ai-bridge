@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from ipaddress import ip_address
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 from .automation import APPS, MAX_PROMPT_LENGTH, BridgeError, ask
 
@@ -17,10 +17,46 @@ class BridgeHandler(BaseHTTPRequestHandler):
     server_version = "mac-ai-bridge/0.1"
 
     def do_GET(self) -> None:
-        if urlsplit(self.path).path != "/health":
-            self.send_error(404, "Use GET /health or POST /ask")
+        parts = urlsplit(self.path)
+        if parts.path == "/health":
+            self._send_json(200, {"ok": True, "apps": sorted(APPS)})
             return
-        self._send_json(200, {"ok": True, "apps": sorted(APPS)})
+        if parts.path == "/chats":
+            if not self._is_loopback_request():
+                self.send_error(403, "Requests must originate from localhost")
+                return
+            try:
+                from .grokbot import list_chats
+
+                self._send_json(200, {"chats": list_chats()})
+            except BridgeError as exc:
+                self._send_json(502, {"error": str(exc)})
+            return
+        if parts.path == "/read":
+            if not self._is_loopback_request():
+                self.send_error(403, "Requests must originate from localhost")
+                return
+            query = parse_qs(parts.query)
+            app = (query.get("app") or ["grokbot"])[0]
+            chat = (query.get("chat") or [None])[0]
+            if app != "grokbot":
+                self.send_error(400, "read is only supported for app=grokbot")
+                return
+            try:
+                from .grokbot import read_last_reply
+
+                response = read_last_reply(chat=chat)
+            except BridgeError as exc:
+                self._send_json(502, {"error": str(exc)})
+                return
+            body = response.encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        self.send_error(404, "Use GET /health, GET /chats, GET /read, or POST /ask")
 
     def do_POST(self) -> None:
         if urlsplit(self.path).path != "/ask":

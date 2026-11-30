@@ -15,6 +15,70 @@ from .automation import BridgeError, RESPONSE_TIMEOUT_SECONDS
 
 
 DEFAULT_CHAT = "Lulu"
+# Short aliases -> live Grok Bot sidebar titles, inspected 30 Nov 2026
+# (Asia/Hong_Kong) on TommydeMac-mini-2. Lulu's heading is "Lulu"; its
+# sidebar button is "Lulu, 主要 Bot". Drill's heading/button is
+# "Drill · ChatGPT" (not "Drill, 主要 Bot").
+CHAT_ALIASES = {
+    "lulu": "Lulu",
+    "drill": "Drill · ChatGPT",
+    "joe": "Joe · ICE Chartership",
+    "mary": "Mary · Engineering Work",
+    "wes": "Wes · WhatsApp",
+    "apps": "Apps · Form Filler",
+    "john": "John · HKU Master",
+    "clarity": "Clarity · Engineer Explainer",
+    "ben": "Ben · Assignment",
+    "peter": "Peter · Research",
+    "mac-bridge": "Mac-Bridge",
+    "macbridge": "Mac-Bridge",
+    "cheese": "Cheese · Mac Opencode",
+    "ken": "Ken · Github Coding",
+    "routinizer": "Routinizer",
+    "gem": "GEM · Gemini, Copilot, AI Agents",
+    "vera": "Vera · Counter Checker",
+    "cloud": "Cloud · Claude",
+    "claude": "Cloud · Claude",
+    "m365": "M365 Copilot · Mac Direct",
+    "m365-copilot": "M365 Copilot · Mac Direct",
+    "github-copilot": "GitHub Copilot · Mac Direct",
+    "gh-copilot": "GitHub Copilot · Mac Direct",
+    "coach": "Coach",
+    "richard": "Richard · Expense Manager",
+    "14d": "14D · Homekit",
+    "homekit": "14D · Homekit",
+    "civl6077": "CIVL6077 GI Assignment",
+    "civl6004": "CIVL6004 Soil Assignment",
+}
+PRIMARY_BOT_SUFFIX = ", 主要 Bot"
+# Sidebar buttons may append a status after the title, or after
+# ", 主要 Bot", e.g. "Lulu, 主要 Bot, 工作中" or "Coach, 工作中".
+STATUS_SUFFIXES = (
+    ", 未讀動態",
+    "，未讀動態",
+    ", 工作中",
+    "，工作中",
+)
+SIDEBAR_CHROME = frozenset(
+    {
+        "切換精簡側邊欄",
+        "搜尋",
+        "新 Bot",
+        "Work (Eng)",
+        "HKU",
+        "AI and Code",
+        "Counter Checker",
+        "Other",
+        "未分區",
+        "連結應用程式",
+        "查看對話詳細資訊",
+        "開始語音輸入",
+        "發起語音聊天",
+        "Close",
+        "Full Screen",
+        "Minimize",
+    }
+)
 APP_DISPLAY_NAME = "Grok Bot"
 APP_PATH = Path("/Applications/Grok Bot.app")
 BUNDLE_ID = "com.anysphere.sand"
@@ -181,11 +245,71 @@ def _open_app(path: Path) -> None:
         raise BridgeError(detail) from exc
 
 
+def _canonical_chats() -> dict[str, str]:
+    values = {DEFAULT_CHAT: DEFAULT_CHAT}
+    for name in CHAT_ALIASES.values():
+        values[name.casefold()] = name
+    return values
+
+
+def _strip_status(name: str) -> str:
+    trimmed = name.strip()
+    changed = True
+    while changed:
+        changed = False
+        for suffix in STATUS_SUFFIXES:
+            if trimmed.endswith(suffix):
+                trimmed = trimmed[: -len(suffix)].rstrip()
+                changed = True
+    return trimmed
+
+
+def canonical_chat(name: str) -> str:
+    """Map an alias or sidebar title to the canonical chat heading."""
+    key = name.strip()
+    if not key:
+        return DEFAULT_CHAT
+    alias = CHAT_ALIASES.get(key.casefold())
+    if alias:
+        return alias
+    return _canonical_chats().get(key.casefold(), key)
+
+
 def resolve_chat(chat: str | None) -> str:
     if chat is None or not str(chat).strip():
         env = os.environ.get("MAC_AI_BRIDGE_GROKBOT_CHAT", "").strip()
-        return env or DEFAULT_CHAT
-    return str(chat).strip()
+        return canonical_chat(env) if env else DEFAULT_CHAT
+    return canonical_chat(str(chat))
+
+
+def _chat_from_button(name: str) -> str | None:
+    if not isinstance(name, str):
+        return None
+    trimmed = _strip_status(name)
+    if not trimmed or trimmed in SIDEBAR_CHROME:
+        return None
+    if trimmed.startswith(("開啟", "跳至")):
+        return None
+    if trimmed.endswith(PRIMARY_BOT_SUFFIX):
+        title = trimmed[: -len(PRIMARY_BOT_SUFFIX)].strip()
+        return title or None
+    known = _canonical_chats()
+    if trimmed.casefold() in known:
+        return known[trimmed.casefold()]
+    if " · " in trimmed:
+        return trimmed
+    return None
+
+
+def _last_reply_from_articles(articles: list[str], chat: str) -> str | None:
+    prefix = f"{chat} "
+    for name in reversed(articles):
+        if not name.startswith(prefix):
+            continue
+        if _is_timestamp_name(chat, name) or _is_status_name(chat, name):
+            continue
+        return name[len(prefix) :].strip()
+    return None
 
 
 def ask_grokbot(
@@ -243,7 +367,7 @@ def ask_grokbot(
 
     heading = find("--role", "heading", "--name", target_chat, "--exact")
     if not _heading_is_chat(heading, target_chat):
-        button_name = f"{target_chat}, 主要 Bot"
+        button_name = f"{target_chat}{PRIMARY_BOT_SUFFIX}"
         clicked = False
         try:
             switch = find("--role", "button", "--name", button_name, "--exact")
@@ -255,7 +379,11 @@ def ask_grokbot(
             for item in _matches(buttons):
                 name = item.get("name") or ""
                 ref = item.get("ref_id") or item.get("ref")
-                if name.startswith(target_chat) and isinstance(ref, str):
+                title = _chat_from_button(name) if name else None
+                if (
+                    isinstance(ref, str)
+                    and (title == target_chat or name.startswith(target_chat))
+                ):
                     click = ad("click", ref)
                     _require_ok(click, "click chat")
                     clicked = True
@@ -315,3 +443,134 @@ def ask_grokbot(
             return reply
         sleep(0.5)
     raise BridgeError(f"Timed out waiting for a {target_chat} reply in Grok Bot")
+
+def _open_and_focus(
+    *,
+    runner: Runner | None = None,
+    agent_desktop: Path | None = None,
+    open_app: Callable[[Path], None] | None = None,
+) -> tuple[Runner, str]:
+    binary = agent_desktop or _default_agent_desktop()
+    if runner is None and not binary.is_file():
+        raise BridgeError(
+            "agent-desktop was not found; install it or put it on PATH "
+            f"(expected {DEFAULT_AGENT_DESKTOP})"
+        )
+    run = runner or _default_runner(binary)
+    opener = open_app or _open_app
+    if not APP_PATH.is_dir() and open_app is None:
+        raise BridgeError(f"{APP_DISPLAY_NAME} was not found at {APP_PATH}")
+    opener(APP_PATH)
+
+    windows = run(["list-windows", "--app", APP_DISPLAY_NAME])
+    _require_ok(windows, "list-windows")
+    window_id = _window_id(windows)
+    focus = run(
+        [
+            "focus-window",
+            "--window-id",
+            window_id,
+            "--app",
+            APP_DISPLAY_NAME,
+        ]
+    )
+    _require_ok(focus, "focus-window")
+    return run, window_id
+
+
+def _find_in_window(run: Runner, window_id: str, *args: str) -> dict[str, Any]:
+    payload = run(
+        [
+            "find",
+            "--app",
+            APP_DISPLAY_NAME,
+            "--window-id",
+            window_id,
+            *args,
+        ]
+    )
+    _require_ok(payload, "find")
+    return payload
+
+
+def _ensure_chat(run: Runner, window_id: str, target_chat: str) -> None:
+    def find(*args: str) -> dict[str, Any]:
+        return _find_in_window(run, window_id, *args)
+
+    heading = find("--role", "heading", "--name", target_chat, "--exact")
+    if _heading_is_chat(heading, target_chat):
+        return
+    button_name = f"{target_chat}{PRIMARY_BOT_SUFFIX}"
+    clicked = False
+    try:
+        switch = find("--role", "button", "--name", button_name, "--exact")
+        click = run(["click", _first_ref(switch, f"the {button_name} button")])
+        _require_ok(click, "click chat")
+        clicked = True
+    except BridgeError:
+        buttons = find("--role", "button", "--text", target_chat)
+        for item in _matches(buttons):
+            name = item.get("name") or ""
+            ref = item.get("ref_id") or item.get("ref")
+            title = _chat_from_button(name) if name else None
+            if isinstance(ref, str) and (
+                title == target_chat or name.startswith(target_chat)
+            ):
+                click = run(["click", ref])
+                _require_ok(click, "click chat")
+                clicked = True
+                break
+    if not clicked:
+        raise BridgeError(f"Could not open the {target_chat} chat in Grok Bot")
+    heading = find("--role", "heading", "--name", target_chat, "--exact")
+    if not _heading_is_chat(heading, target_chat):
+        raise BridgeError(
+            f"Grok Bot is not showing the {target_chat} chat; will not continue"
+        )
+
+
+def list_chats(
+    *,
+    runner: Runner | None = None,
+    agent_desktop: Path | None = None,
+    open_app: Callable[[Path], None] | None = None,
+) -> list[str]:
+    """Return visible Grok Bot sidebar chat titles, without sending."""
+    run, window_id = _open_and_focus(
+        runner=runner, agent_desktop=agent_desktop, open_app=open_app
+    )
+    buttons = _find_in_window(run, window_id, "--role", "button")
+    chats: list[str] = []
+    seen: set[str] = set()
+    for item in _matches(buttons):
+        title = _chat_from_button(item.get("name") or "")
+        if not title or title in seen:
+            continue
+        seen.add(title)
+        chats.append(title)
+    return chats
+
+
+def read_last_reply(
+    chat: str | None = None,
+    *,
+    runner: Runner | None = None,
+    agent_desktop: Path | None = None,
+    open_app: Callable[[Path], None] | None = None,
+) -> str:
+    """Return the latest reply already visible in a Grok Bot chat, without sending."""
+    target_chat = resolve_chat(chat)
+    run, window_id = _open_and_focus(
+        runner=runner, agent_desktop=agent_desktop, open_app=open_app
+    )
+    _ensure_chat(run, window_id, target_chat)
+    articles = _find_in_window(run, window_id, "--role", "article")
+    names = [
+        item.get("name")
+        for item in _matches(articles)
+        if isinstance(item.get("name"), str)
+    ]
+    reply = _last_reply_from_articles(names, target_chat)
+    if not reply:
+        raise BridgeError(f"No existing {target_chat} reply was visible in Grok Bot")
+    return reply

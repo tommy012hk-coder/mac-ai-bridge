@@ -94,6 +94,23 @@ class HttpTests(unittest.TestCase):
             data = json.loads(response.read())
         self.assertEqual(data["apps"], ["copilot", "gemini", "grokbot", "vscode"])
 
+    def test_get_chats_returns_sidebar_titles(self):
+        with patch(
+            "mac_ai_bridge.grokbot.list_chats", return_value=["Lulu", "Drill · ChatGPT"]
+        ):
+            with urlopen(f"{self.url}/chats") as response:
+                data = json.loads(response.read())
+        self.assertEqual(data["chats"], ["Lulu", "Drill · ChatGPT"])
+
+    def test_get_read_returns_plain_text(self):
+        with patch(
+            "mac_ai_bridge.grokbot.read_last_reply", return_value="PONG"
+        ) as read_mock:
+            with urlopen(f"{self.url}/read?chat=drill") as response:
+                self.assertEqual(response.headers.get_content_type(), "text/plain")
+                self.assertEqual(response.read().decode(), "PONG")
+        read_mock.assert_called_once_with(chat="drill")
+
     @patch("mac_ai_bridge.server.ask", side_effect=BridgeError("Screen Recording permission is required"))
     def test_post_ask_reports_ui_permission_errors(self, _ask_mock):
         body = json.dumps({"app": "vscode", "prompt": "Hello"}).encode()

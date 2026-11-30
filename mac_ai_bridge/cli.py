@@ -6,6 +6,7 @@ import argparse
 import sys
 
 from .automation import APPS, BridgeError, ask
+from .grokbot import list_chats, read_last_reply
 from .server import serve
 
 
@@ -21,7 +22,22 @@ def main(argv: list[str] | None = None) -> int:
     ask_parser.add_argument(
         "--chat",
         default=None,
-        help="Grok Bot chat to use (default: Lulu). Only valid with grokbot.",
+        help=(
+            "Grok Bot chat name or alias (default: Lulu). "
+            "Examples: lulu, drill, 'Drill · ChatGPT'. Only valid with grokbot."
+        ),
+    )
+    commands.add_parser(
+        "list-chats", help="list visible Grok Bot sidebar chats"
+    )
+    read_parser = commands.add_parser(
+        "read", help="read the last Grok Bot reply without sending"
+    )
+    read_parser.add_argument("app", choices=["grokbot"])
+    read_parser.add_argument(
+        "--chat",
+        default=None,
+        help="Grok Bot chat name or alias (default: Lulu).",
     )
     serve_parser = commands.add_parser("serve", help="start the loopback HTTP bridge")
     serve_parser.add_argument("--host", default="127.0.0.1")
@@ -31,6 +47,23 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "ask":
         try:
             print(ask(args.app, args.prompt, chat=args.chat))
+        except BridgeError as exc:
+            print(f"mac-ai-bridge: {exc}", file=sys.stderr)
+            return 1
+        return 0
+
+    if args.command == "list-chats":
+        try:
+            for name in list_chats():
+                print(name)
+        except BridgeError as exc:
+            print(f"mac-ai-bridge: {exc}", file=sys.stderr)
+            return 1
+        return 0
+
+    if args.command == "read":
+        try:
+            print(read_last_reply(chat=args.chat))
         except BridgeError as exc:
             print(f"mac-ai-bridge: {exc}", file=sys.stderr)
             return 1

@@ -4,9 +4,13 @@ from pathlib import Path
 from mac_ai_bridge.automation import BridgeError, ask
 from mac_ai_bridge.grokbot import (
     DEFAULT_CHAT,
+    _chat_from_button,
     _composer_matches,
+    _last_reply_from_articles,
     _reply_from_articles,
     ask_grokbot,
+    list_chats,
+    read_last_reply,
     resolve_chat,
 )
 
@@ -60,6 +64,16 @@ class FakeDesktop:
         self.calls = []
         self._sent = False
         self._after_send_articles = None
+        self.sidebar_buttons = [
+            "切換精簡側邊欄",
+            "Lulu, 主要 Bot, 工作中",
+            "Work (Eng)",
+            "Mac-Bridge",
+            "Drill · ChatGPT",
+            "GEM · Gemini, Copilot, AI Agents, 未讀動態",
+            "Coach, 工作中",
+            "開始語音輸入",
+        ]
 
     def primed_reply(self, prompt, reply, chat="Lulu"):
         self._after_send_articles = [
@@ -88,7 +102,13 @@ class FakeDesktop:
                 if self._after_send_articles is not None:
                     self.articles = self._after_send_articles
             elif ref.startswith("@chat") or "lulu-btn" in ref:
-                self.heading = "Lulu"
+                if "lulu-btn" in ref:
+                    self.heading = "Lulu"
+                else:
+                    label = ref[len("@chat-"):] if ref.startswith("@chat-") else ""
+                    title = _chat_from_button(label) or label
+                    if title:
+                        self.heading = title
             return _ok("click", {})
         if command == "type":
             raise AssertionError("type must not be used for the Grok Bot composer")
@@ -117,12 +137,21 @@ class FakeDesktop:
                 {"matches": [_match(name="傳送訊息", role="button", ref_id="@send")]},
             )
         if role == "button":
-            matches = []
-            if name == "Lulu, 主要 Bot" or (text == "Lulu"):
-                matches = [
-                    _match(name="Lulu, 主要 Bot", role="button", ref_id="@chat-lulu-btn")
-                ]
-            return _ok("find", {"matches": matches})
+            catalog = []
+            for item in self.sidebar_buttons:
+                title = _chat_from_button(item)
+                ref = "@chat-lulu-btn" if title == "Lulu" else f"@chat-{item}"
+                catalog.append(_match(name=item, role="button", ref_id=ref))
+            if name or text:
+                matches = []
+                for item in catalog:
+                    item_name = item.get("name") or ""
+                    if name and item_name == name:
+                        matches.append(item)
+                    elif text and text in item_name:
+                        matches.append(item)
+                return _ok("find", {"matches": matches})
+            return _ok("find", {"matches": catalog})
         if role == "textfield":
             return _ok(
                 "find",
@@ -227,7 +256,99 @@ class AskGrokbotTests(unittest.TestCase):
 
     def test_resolve_chat_defaults_to_lulu(self):
         self.assertEqual(resolve_chat(None), DEFAULT_CHAT)
-        self.assertEqual(resolve_chat(" Cheese "), "Cheese")
+        self.assertEqual(resolve_chat(" Cheese "), "Cheese · Mac Opencode")
+        self.assertEqual(resolve_chat(" Newbot "), "Newbot")
+
+    def test_resolve_chat_maps_aliases_and_full_names(self):
+        import os
+        from unittest.mock import patch
+
+        self.assertEqual(resolve_chat("lulu"), "Lulu")
+        self.assertEqual(resolve_chat("DRILL"), "Drill · ChatGPT")
+        self.assertEqual(resolve_chat("drill"), "Drill · ChatGPT")
+        self.assertEqual(resolve_chat("Drill · ChatGPT"), "Drill · ChatGPT")
+        self.assertEqual(resolve_chat("vera"), "Vera · Counter Checker")
+        self.assertEqual(resolve_chat("gem"), "GEM · Gemini, Copilot, AI Agents")
+        with patch.dict(os.environ, {"MAC_AI_BRIDGE_GROKBOT_CHAT": "drill"}):
+            self.assertEqual(resolve_chat(None), "Drill · ChatGPT")
+
+    def test_chat_button_names_strip_unread_and_skip_chrome(self):
+        self.assertEqual(_chat_from_button("Lulu, 主要 Bot"), "Lulu")
+        self.assertEqual(_chat_from_button("Lulu, 主要 Bot, 工作中"), "Lulu")
+        self.assertEqual(_chat_from_button("Drill · ChatGPT"), "Drill · ChatGPT")
+        self.assertEqual(
+            _chat_from_button("GEM · Gemini, Copilot, AI Agents, 未讀動態"),
+            "GEM · Gemini, Copilot, AI Agents",
+        )
+        self.assertEqual(
+            _chat_from_button("Cheese · Mac Opencode, 工作中"),
+            "Cheese · Mac Opencode",
+        )
+        self.assertEqual(_chat_from_button("Mac-Bridge"), "Mac-Bridge")
+        self.assertEqual(_chat_from_button("Coach"), "Coach")
+        self.assertEqual(_chat_from_button("Coach, 工作中"), "Coach")
+        self.assertIsNone(_chat_from_button("Work (Eng)"))
+        self.assertIsNone(_chat_from_button("切換精簡側邊欄"))
+        self.assertIsNone(_chat_from_button("開啟與 Cheese · Mac Opencode 的交流"))
+
+    def test_list_chats_returns_sidebar_titles(self):
+        desktop = FakeDesktop(heading="Lulu")
+        chats = list_chats(runner=desktop, open_app=lambda _path: None)
+        self.assertEqual(
+            chats,
+            [
+                "Lulu",
+                "Mac-Bridge",
+                "Drill · ChatGPT",
+                "GEM · Gemini, Copilot, AI Agents",
+                "Coach",
+            ],
+        )
+        self.assertNotIn("set-value", [call[0] for call in desktop.calls])
+        self.assertNotIn("click", [call[0] for call in desktop.calls])
+
+    def test_read_last_reply_does_not_send(self):
+        desktop = FakeDesktop(
+            heading="Lulu",
+            articles=[
+                "你 older prompt",
+                "Lulu older reply",
+                "你 later prompt",
+                "Lulu 下午11:54:05",
+                "Lulu latest reply",
+            ],
+        )
+        self.assertEqual(
+            read_last_reply(runner=desktop, open_app=lambda _path: None),
+            "latest reply",
+        )
+        commands = [call[0] for call in desktop.calls]
+        self.assertNotIn("set-value", commands)
+        self.assertNotIn("type", commands)
+        self.assertEqual(
+            _last_reply_from_articles(desktop.articles, "Lulu"),
+            "latest reply",
+        )
+
+    def test_ask_resolves_drill_alias_and_switches(self):
+        desktop = FakeDesktop(heading="Lulu", composer="\n")
+        desktop.primed_reply("please reply with PONG", "PONG", chat="Drill · ChatGPT")
+        reply = ask_grokbot(
+            "please reply with PONG",
+            chat="drill",
+            runner=desktop,
+            open_app=lambda _path: None,
+            sleep=lambda _seconds: None,
+            timeout_seconds=5,
+        )
+        self.assertEqual(reply, "PONG")
+        self.assertEqual(desktop.heading, "Drill · ChatGPT")
+        self.assertTrue(
+            any(
+                call[0] == "click" and "Drill" in call[1]
+                for call in desktop.calls
+            )
+        )
 
     def test_ask_routes_grokbot_without_the_swift_helper(self):
         from unittest.mock import patch
