@@ -23,6 +23,12 @@ class App:
 
 
 APPS = {
+    "codex": App(
+        name="Codex / ChatGPT",
+        path=Path("/Applications/ChatGPT.app"),
+        bundle_id="com.openai.codex",
+        process="ChatGPT",
+    ),
     "copilot": App(
         name="Microsoft Copilot",
         path=Path("/Applications/Copilot.app"),
@@ -69,6 +75,10 @@ def ask(app_name: str, prompt: str, *, chat: str | None = None) -> str:
         return ask_grokbot(prompt, chat=chat)
     if chat is not None:
         raise BridgeError("chat is only supported for the grokbot target")
+    if app_name == "codex":
+        from .codex_cli import ask_codex
+
+        return ask_codex(prompt)
     if not NATIVE_HELPER.is_file():
         raise BridgeError(f"Native UI helper was not found: {NATIVE_HELPER}")
 

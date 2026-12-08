@@ -92,7 +92,24 @@ class HttpTests(unittest.TestCase):
     def test_health_lists_available_apps(self):
         with urlopen(f"{self.url}/health") as response:
             data = json.loads(response.read())
-        self.assertEqual(data["apps"], ["copilot", "gemini", "grokbot", "vscode"])
+        self.assertEqual(
+            data["apps"], ["codex", "copilot", "gemini", "grokbot", "vscode"]
+        )
+
+    def test_doctor_endpoint_returns_report_with_http_listening(self):
+        with patch(
+            "mac_ai_bridge.setup_mac.doctor_report",
+            return_value={
+                "ok": True,
+                "permissions": {"accessibility": True, "screen_recording": True},
+                "launchd": {"http_listening": None},
+                "warnings": [],
+            },
+        ):
+            with urlopen(f"{self.url}/doctor") as response:
+                data = json.loads(response.read())
+        self.assertTrue(data["ok"])
+        self.assertTrue(data["launchd"]["http_listening"])
 
     def test_get_chats_returns_sidebar_titles(self):
         with patch(
@@ -101,6 +118,18 @@ class HttpTests(unittest.TestCase):
             with urlopen(f"{self.url}/chats") as response:
                 data = json.loads(response.read())
         self.assertEqual(data["chats"], ["Lulu", "Drill · ChatGPT"])
+
+    def test_get_chats_raw_includes_raw_buttons(self):
+        with patch(
+            "mac_ai_bridge.grokbot.list_chats", return_value=["Lulu"]
+        ), patch(
+            "mac_ai_bridge.grokbot.list_sidebar_buttons",
+            return_value=["Lulu, 主要 Bot", "切換精簡側邊欄"],
+        ):
+            with urlopen(f"{self.url}/chats?raw=1") as response:
+                data = json.loads(response.read())
+        self.assertEqual(data["chats"], ["Lulu"])
+        self.assertEqual(data["raw_buttons"], ["Lulu, 主要 Bot", "切換精簡側邊欄"])
 
     def test_get_read_returns_plain_text(self):
         with patch(

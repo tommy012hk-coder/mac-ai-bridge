@@ -333,6 +333,28 @@ def _last_reply_from_articles(articles: list[str], chat: str) -> str | None:
     return None
 
 
+def _find_with_retry(
+    run: Runner,
+    window_id: str,
+    *args: str,
+    retries: int = 4,
+    delay: float = 0.3,
+    sleep: Callable[[float], None] = time.sleep,
+) -> dict[str, Any]:
+    """Run ``agent-desktop find`` and retry transient Accessibility errors."""
+    attempts = max(1, retries)
+    last_error: BridgeError | None = None
+    for attempt in range(attempts):
+        try:
+            return _find_in_window(run, window_id, *args)
+        except BridgeError as exc:
+            last_error = exc
+            if attempt + 1 < attempts:
+                sleep(delay)
+    assert last_error is not None
+    raise last_error
+
+
 def ask_grokbot(
     prompt: str,
     chat: str | None = None,
@@ -342,104 +364,74 @@ def ask_grokbot(
     open_app: Callable[[Path], None] | None = None,
     sleep: Callable[[float], None] = time.sleep,
     timeout_seconds: int = RESPONSE_TIMEOUT_SECONDS,
+    settle_polls: int = 2,
 ) -> str:
     """Send a prompt in a Grok Bot chat and return the new reply text."""
     if not isinstance(prompt, str) or not prompt.strip():
         raise BridgeError("Prompt must be a non-empty string")
     target_chat = resolve_chat(chat)
-    binary = agent_desktop or _default_agent_desktop()
-    if runner is None and not binary.is_file():
-        raise BridgeError(
-            "agent-desktop was not found; install it or put it on PATH "
-            f"(expected {DEFAULT_AGENT_DESKTOP})"
-        )
-    run = runner or _default_runner(binary)
-    opener = open_app or _open_app
-    if not APP_PATH.is_dir() and open_app is None:
-        raise BridgeError(f"{APP_DISPLAY_NAME} was not found at {APP_PATH}")
-    opener(APP_PATH)
-
-    def ad(*args: str) -> dict[str, Any]:
-        return run(list(args))
-
-    windows = ad("list-windows", "--app", APP_DISPLAY_NAME)
-    _require_ok(windows, "list-windows")
-    window_id = _window_id(windows)
-    focus = ad(
-        "focus-window",
-        "--window-id",
-        window_id,
-        "--app",
-        APP_DISPLAY_NAME,
+    run, window_id = _open_and_focus(
+        runner=runner, agent_desktop=agent_desktop, open_app=open_app
     )
-    _require_ok(focus, "focus-window")
+    _ensure_chat(run, window_id, target_chat, sleep=sleep)
 
-    def find(*args: str) -> dict[str, Any]:
-        payload = ad(
-            "find",
-            "--app",
-            APP_DISPLAY_NAME,
-            "--window-id",
-            window_id,
-            *args,
+    def find(*args: str, retries: int = 4) -> dict[str, Any]:
+        return _find_with_retry(
+            run, window_id, *args, retries=retries, sleep=sleep
         )
-        _require_ok(payload, "find")
-        return payload
-
-    heading = find("--role", "heading", "--name", target_chat, "--exact")
-    if not _heading_is_chat(heading, target_chat):
-        button_name = f"{target_chat}{PRIMARY_BOT_SUFFIX}"
-        clicked = False
-        try:
-            switch = find("--role", "button", "--name", button_name, "--exact")
-            click = ad("click", _first_ref(switch, f"the {button_name} button"))
-            _require_ok(click, "click chat")
-            clicked = True
-        except BridgeError:
-            buttons = find("--role", "button", "--text", target_chat)
-            for item in _matches(buttons):
-                name = item.get("name") or ""
-                ref = item.get("ref_id") or item.get("ref")
-                title = _chat_from_button(name) if name else None
-                if (
-                    isinstance(ref, str)
-                    and (title == target_chat or name.startswith(target_chat))
-                ):
-                    click = ad("click", ref)
-                    _require_ok(click, "click chat")
-                    clicked = True
-                    break
-        if not clicked:
-            raise BridgeError(f"Could not open the {target_chat} chat in Grok Bot")
-        heading = find("--role", "heading", "--name", target_chat, "--exact")
-        if not _heading_is_chat(heading, target_chat):
-            raise BridgeError(
-                f"Grok Bot is not showing the {target_chat} chat; will not send"
-            )
 
     composer = find("--role", "textfield", "--name", COMPOSER_NAME, "--exact")
     composer_ref = _first_ref(composer, f"the {COMPOSER_NAME} field")
-    ad("set-value", composer_ref, prompt)
-    composer_after = find("--role", "textfield", "--name", COMPOSER_NAME, "--exact")
-    current = ""
-    for item in _matches(composer_after):
-        if item.get("ref_id") == composer_ref or item.get("name") == COMPOSER_NAME:
-            if isinstance(item.get("value"), str):
-                current = item["value"]
-                break
-    if not current and _values(composer_after):
-        current = _values(composer_after)[0]
-    if not _composer_matches(current, prompt):
+    run(["set-value", composer_ref, prompt])
+
+    matched_composer = False
+    for attempt in range(4):
+        composer_after = find("--role", "textfield", "--name", COMPOSER_NAME, "--exact")
+        current = ""
+        for item in _matches(composer_after):
+            if item.get("ref_id") == composer_ref or item.get("name") == COMPOSER_NAME:
+                if isinstance(item.get("value"), str):
+                    current = item["value"]
+                    break
+        if not current and _values(composer_after):
+            current = _values(composer_after)[0]
+        if _composer_matches(current, prompt):
+            matched_composer = True
+            break
+        if attempt + 1 < 4:
+            sleep(0.25)
+    if not matched_composer:
         raise BridgeError("The Grok Bot composer did not accept the prompt")
 
-    send = find("--role", "button", "--name", SEND_BUTTON_NAME, "--exact")
-    send_click = ad("click", _first_ref(send, f"the {SEND_BUTTON_NAME} button"))
+    # The Send button (傳送訊息) is hidden in AX while the composer is empty and
+    # may take a moment to appear after set-value populates 提示詞.
+    send_ref: str | None = None
+    for attempt in range(10):
+        try:
+            send = find(
+                "--role", "button", "--name", SEND_BUTTON_NAME, "--exact", retries=2
+            )
+            send_ref = _first_ref(send, f"the {SEND_BUTTON_NAME} button")
+            break
+        except BridgeError:
+            if attempt + 1 < 10:
+                sleep(0.25)
+    if not send_ref:
+        raise BridgeError(f"Could not find the {SEND_BUTTON_NAME} button in Grok Bot")
+
+    send_click = run(["click", send_ref])
     _require_ok(send_click, "send")
 
     deadline = time.monotonic() + timeout_seconds
     sent = False
     while time.monotonic() <= deadline:
-        composer_state = find("--role", "textfield", "--name", COMPOSER_NAME, "--exact")
+        try:
+            composer_state = _find_in_window(
+                run, window_id, "--role", "textfield", "--name", COMPOSER_NAME, "--exact"
+            )
+        except BridgeError:
+            sleep(0.5)
+            continue
         value = ""
         for item in _matches(composer_state):
             if isinstance(item.get("value"), str):
@@ -452,9 +444,12 @@ def ask_grokbot(
     if not sent:
         raise BridgeError("The Grok Bot prompt was not sent")
 
+    required_stable = max(1, settle_polls)
+    last_reply: str | None = None
+    stable_polls = 0
     while time.monotonic() <= deadline:
         try:
-            articles = find("--role", "article")
+            articles = _find_in_window(run, window_id, "--role", "article")
         except BridgeError:
             # agent-desktop can return "Locator traversal returned incomplete
             # evidence" while a reply is streaming in; keep polling.
@@ -467,9 +462,18 @@ def ask_grokbot(
         ]
         reply = _reply_from_articles(names, target_chat, prompt)
         if reply:
-            return reply
+            if reply == last_reply:
+                stable_polls += 1
+            else:
+                last_reply = reply
+                stable_polls = 1
+            if stable_polls >= required_stable:
+                return reply
         sleep(0.5)
+    if last_reply:
+        return last_reply
     raise BridgeError(f"Timed out waiting for a {target_chat} reply in Grok Bot")
+
 
 def _open_and_focus(
     *,
@@ -520,9 +524,17 @@ def _find_in_window(run: Runner, window_id: str, *args: str) -> dict[str, Any]:
     return payload
 
 
-def _ensure_chat(run: Runner, window_id: str, target_chat: str) -> None:
-    def find(*args: str) -> dict[str, Any]:
-        return _find_in_window(run, window_id, *args)
+def _ensure_chat(
+    run: Runner,
+    window_id: str,
+    target_chat: str,
+    *,
+    sleep: Callable[[float], None] = time.sleep,
+) -> None:
+    def find(*args: str, retries: int = 4) -> dict[str, Any]:
+        return _find_with_retry(
+            run, window_id, *args, retries=retries, sleep=sleep
+        )
 
     heading = find("--role", "heading", "--name", target_chat, "--exact")
     if _heading_is_chat(heading, target_chat):
@@ -549,11 +561,40 @@ def _ensure_chat(run: Runner, window_id: str, target_chat: str) -> None:
                 break
     if not clicked:
         raise BridgeError(f"Could not open the {target_chat} chat in Grok Bot")
-    heading = find("--role", "heading", "--name", target_chat, "--exact")
-    if not _heading_is_chat(heading, target_chat):
-        raise BridgeError(
-            f"Grok Bot is not showing the {target_chat} chat; will not continue"
-        )
+    for attempt in range(10):
+        try:
+            heading = _find_in_window(
+                run, window_id, "--role", "heading", "--name", target_chat, "--exact"
+            )
+            if _heading_is_chat(heading, target_chat):
+                return
+        except BridgeError:
+            pass
+        if attempt + 1 < 10:
+            sleep(0.3)
+    raise BridgeError(
+        f"Grok Bot is not showing the {target_chat} chat; will not send"
+    )
+
+
+def list_sidebar_buttons(
+    *,
+    runner: Runner | None = None,
+    agent_desktop: Path | None = None,
+    open_app: Callable[[Path], None] | None = None,
+    sleep: Callable[[float], None] = time.sleep,
+) -> list[str]:
+    """Return raw visible Grok Bot button labels (read-only diagnostic)."""
+    run, window_id = _open_and_focus(
+        runner=runner, agent_desktop=agent_desktop, open_app=open_app
+    )
+    buttons = _find_with_retry(run, window_id, "--role", "button", sleep=sleep)
+    names: list[str] = []
+    for item in _matches(buttons):
+        raw = item.get("name")
+        if isinstance(raw, str) and raw.strip():
+            names.append(raw)
+    return names
 
 
 def list_chats(
@@ -561,16 +602,16 @@ def list_chats(
     runner: Runner | None = None,
     agent_desktop: Path | None = None,
     open_app: Callable[[Path], None] | None = None,
+    sleep: Callable[[float], None] = time.sleep,
 ) -> list[str]:
     """Return visible Grok Bot sidebar chat titles, without sending."""
-    run, window_id = _open_and_focus(
-        runner=runner, agent_desktop=agent_desktop, open_app=open_app
+    raw_buttons = list_sidebar_buttons(
+        runner=runner, agent_desktop=agent_desktop, open_app=open_app, sleep=sleep
     )
-    buttons = _find_in_window(run, window_id, "--role", "button")
     chats: list[str] = []
     seen: set[str] = set()
-    for item in _matches(buttons):
-        title = _chat_from_button(item.get("name") or "")
+    for raw in raw_buttons:
+        title = _chat_from_button(raw)
         if not title or title in seen:
             continue
         seen.add(title)
@@ -584,14 +625,15 @@ def read_last_reply(
     runner: Runner | None = None,
     agent_desktop: Path | None = None,
     open_app: Callable[[Path], None] | None = None,
+    sleep: Callable[[float], None] = time.sleep,
 ) -> str:
     """Return the latest reply already visible in a Grok Bot chat, without sending."""
     target_chat = resolve_chat(chat)
     run, window_id = _open_and_focus(
         runner=runner, agent_desktop=agent_desktop, open_app=open_app
     )
-    _ensure_chat(run, window_id, target_chat)
-    articles = _find_in_window(run, window_id, "--role", "article")
+    _ensure_chat(run, window_id, target_chat, sleep=sleep)
+    articles = _find_with_retry(run, window_id, "--role", "article", sleep=sleep)
     names = [
         item.get("name")
         for item in _matches(articles)

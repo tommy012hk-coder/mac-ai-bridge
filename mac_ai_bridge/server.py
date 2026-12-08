@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import json
-from http.server import BaseHTTPRequestHandler, HTTPServer
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from ipaddress import ip_address
 from urllib.parse import parse_qs, urlsplit
 
@@ -11,24 +12,43 @@ from .automation import APPS, MAX_PROMPT_LENGTH, BridgeError, ask
 
 
 MAX_BODY_BYTES = 16_384
+_UI_LOCK = threading.Lock()
 
 
 class BridgeHandler(BaseHTTPRequestHandler):
-    server_version = "mac-ai-bridge/0.1"
+    server_version = "mac-ai-bridge/0.2"
 
     def do_GET(self) -> None:
         parts = urlsplit(self.path)
         if parts.path == "/health":
             self._send_json(200, {"ok": True, "apps": sorted(APPS)})
             return
+        if parts.path == "/doctor":
+            if not self._is_loopback_request():
+                self.send_error(403, "Requests must originate from localhost")
+                return
+            from .setup_mac import doctor_report
+
+            report = doctor_report(check_http=False)
+            launchd_info = report.get("launchd")
+            if isinstance(launchd_info, dict):
+                launchd_info["http_listening"] = True
+            self._send_json(200, report)
+            return
         if parts.path == "/chats":
             if not self._is_loopback_request():
                 self.send_error(403, "Requests must originate from localhost")
                 return
+            query = parse_qs(parts.query)
+            include_raw = (query.get("raw") or [""])[0].lower() in {"1", "true", "yes"}
             try:
-                from .grokbot import list_chats
+                from .grokbot import list_chats, list_sidebar_buttons
 
-                self._send_json(200, {"chats": list_chats()})
+                with _UI_LOCK:
+                    payload: dict[str, object] = {"chats": list_chats()}
+                    if include_raw:
+                        payload["raw_buttons"] = list_sidebar_buttons()
+                self._send_json(200, payload)
             except BridgeError as exc:
                 self._send_json(502, {"error": str(exc)})
             return
@@ -45,7 +65,8 @@ class BridgeHandler(BaseHTTPRequestHandler):
             try:
                 from .grokbot import read_last_reply
 
-                response = read_last_reply(chat=chat)
+                with _UI_LOCK:
+                    response = read_last_reply(chat=chat)
             except BridgeError as exc:
                 self._send_json(502, {"error": str(exc)})
                 return
@@ -56,7 +77,9 @@ class BridgeHandler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(body)
             return
-        self.send_error(404, "Use GET /health, GET /chats, GET /read, or POST /ask")
+        self.send_error(
+            404, "Use GET /health, GET /doctor, GET /chats, GET /read, or POST /ask"
+        )
 
     def do_POST(self) -> None:
         if urlsplit(self.path).path != "/ask":
@@ -100,7 +123,11 @@ class BridgeHandler(BaseHTTPRequestHandler):
             self.send_error(400, "chat must be a string")
             return
         try:
-            response = ask(app, prompt, chat=chat)
+            if app == "codex":
+                response = ask(app, prompt, chat=chat)
+            else:
+                with _UI_LOCK:
+                    response = ask(app, prompt, chat=chat)
         except BridgeError as exc:
             self._send_json(502, {"error": str(exc)})
             return
@@ -137,7 +164,7 @@ class BridgeHandler(BaseHTTPRequestHandler):
 def serve(host: str = "127.0.0.1", port: int = 8765) -> None:
     if not ip_address(host).is_loopback:
         raise ValueError("The bridge may only bind to a loopback address")
-    server = HTTPServer((host, port), BridgeHandler)
+    server = ThreadingHTTPServer((host, port), BridgeHandler)
     print(f"mac-ai-bridge listening at http://{host}:{port}", flush=True)
     try:
         server.serve_forever()

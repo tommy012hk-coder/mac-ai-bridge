@@ -9,6 +9,7 @@ Supported targets:
 
 | Target | CLI name | App |
 | --- | --- | --- |
+| Codex / ChatGPT | `codex` | `/Applications/ChatGPT.app` (`com.openai.codex` / `codex` CLI) |
 | Microsoft Copilot | `copilot` | `/Applications/Copilot.app` |
 | GitHub Copilot Chat | `vscode` | `/Applications/Visual Studio Code.app` |
 | Gemini | `gemini` | `/Applications/Gemini.app` |
@@ -78,6 +79,7 @@ without opening apps or contacting an AI service.
 From the project directory:
 
 ```sh
+python3 -m mac_ai_bridge ask codex "Please reply with PONG"
 python3 -m mac_ai_bridge ask copilot "Summarize the latest release notes"
 python3 -m mac_ai_bridge ask vscode "Explain the current file"
 python3 -m mac_ai_bridge ask gemini "Suggest three names for a project"
@@ -85,7 +87,12 @@ python3 -m mac_ai_bridge ask grokbot "Please reply with PONG"
 python3 -m mac_ai_bridge ask grokbot --chat lulu "Please reply with PONG"
 python3 -m mac_ai_bridge ask grokbot --chat drill "Please reply with PONG"
 python3 -m mac_ai_bridge list-chats
+python3 -m mac_ai_bridge list-chats --raw
 python3 -m mac_ai_bridge read grokbot --chat drill
+python3 -m mac_ai_bridge doctor
+python3 -m mac_ai_bridge setup-codex
+python3 -m mac_ai_bridge setup-launchd
+python3 -m mac_ai_bridge mcp
 ```
 
 ### Grok Bot aliases
@@ -127,10 +134,37 @@ Accessibility article from that chat and returns the reply. `list-chats` and
 `read` do not send a message. `copilot` is not an alias, because M365 Copilot
 and GitHub Copilot are different chats.
 
-### Codex / Drill usage
+### Codex / ChatGPT.app (Drill) integration
 
-On the Mac mini, Codex (Drill's primary local route) should call this CLI or
-the loopback HTTP bridge — not gbot or ask_grok. Run the commands from
+On the Mac mini, `/Applications/ChatGPT.app` is the OpenAI Codex desktop build
+(`com.openai.codex`) and shares `~/.codex` with `/Users/tommy/.local/bin/codex`.
+
+Run the one-time setup from `/Users/tommy/Projects/mac-ai-bridge`:
+
+```sh
+python3 -m mac_ai_bridge setup-codex
+python3 -m mac_ai_bridge setup-launchd
+python3 -m mac_ai_bridge doctor
+```
+
+- `setup-codex` idempotently registers `[mcp_servers.mac_ai_bridge]` in
+  `~/.codex/config.toml` (preserving existing servers and plugins), writes a
+  managed section in `~/.codex/AGENTS.md`, and installs
+  `~/.codex/skills/mac-ai-bridge/SKILL.md`. Restart ChatGPT.app / Codex after
+  running it to load the new MCP tools (`grokbot_ask`, `grokbot_read`,
+  `grokbot_list_chats`, `mac_ai_ask`, `bridge_doctor`).
+- `setup-launchd` installs and starts `~/Library/LaunchAgents/com.tommy.mac-ai-bridge.plist`
+  running `mac-ai-bridge serve` on `127.0.0.1:8765`.
+- In `mcp --mode auto` (the default), the MCP server routes through the
+  loopback HTTP daemon only when `GET /doctor` confirms the daemon holds
+  macOS Accessibility permission; otherwise it runs directly in-process so it
+  inherits ChatGPT.app / Codex's own TCC grant.
+- From Grok Bot or the shell, call ChatGPT/Codex headlessly with
+  `python3 -m mac_ai_bridge ask codex "..."` (runs `codex exec --sandbox read-only`
+  by default; override with `MAC_AI_BRIDGE_CODEX_SANDBOX`).
+
+On the Mac mini, Codex (Drill's primary local route) should call the MCP tools,
+CLI, or loopback HTTP bridge — not gbot or ask_grok. Run the commands from
 `/Users/tommy/Projects/mac-ai-bridge`, with `agent-desktop` on `PATH` or at
 `~/.local/bin/agent-desktop`. The process needs Accessibility access.
 
@@ -160,8 +194,14 @@ curl -sS http://127.0.0.1:8765/ask \
   -H 'Content-Type: application/json' \
   -d '{"app":"grokbot","chat":"drill","prompt":"Please reply with PONG"}'
 
+curl -sS http://127.0.0.1:8765/ask \
+  -H 'Content-Type: application/json' \
+  -d '{"app":"codex","prompt":"Please reply with PONG"}'
+
 curl -sS http://127.0.0.1:8765/chats
+curl -sS 'http://127.0.0.1:8765/chats?raw=1'
 curl -sS 'http://127.0.0.1:8765/read?chat=drill'
+curl -sS http://127.0.0.1:8765/doctor
 ```
 
 ## Local HTTP bridge
@@ -180,12 +220,16 @@ curl -sS http://127.0.0.1:8765/ask \
   -d '{"app":"copilot","prompt":"Explain what localhost means"}'
 ```
 
-`app` is optional and defaults to `copilot`; allowed values are `copilot`,
-`vscode`, `gemini`, and `grokbot`. For `grokbot`, optional `"chat"` selects the
-bot chat or alias (default Lulu). `GET /health` reports the available targets.
-`GET /chats` lists visible Grok Bot sidebar chats. `GET /read?chat=drill`
-returns the last visible reply in that chat without sending. Requests are
-limited to 8,000 prompt characters and 16 KiB total body size.
+`app` is optional and defaults to `copilot`; allowed values are `codex`,
+`copilot`, `vscode`, `gemini`, and `grokbot`. For `grokbot`, optional `"chat"`
+selects the bot chat or alias (default Lulu). `GET /health` reports the
+available targets. `GET /doctor` reports permissions, tools, Codex wiring,
+LaunchAgent status, and disk free space. `GET /chats` lists visible Grok Bot
+sidebar chats (`?raw=1` adds raw Accessibility button labels).
+`GET /read?chat=drill` returns the last visible reply in that chat without
+sending. GUI requests are serialized with a lock while `/health`, `/doctor`,
+and `codex` remain responsive. Requests are limited to 8,000 prompt characters
+and 16 KiB total body size.
 
 The server accepts requests only over loopback and never logs prompt or reply
 content. It has no authentication, so any process on this Mac can use it while

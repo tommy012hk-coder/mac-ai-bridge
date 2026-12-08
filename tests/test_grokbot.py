@@ -10,6 +10,7 @@ from mac_ai_bridge.grokbot import (
     _reply_from_articles,
     ask_grokbot,
     list_chats,
+    list_sidebar_buttons,
     read_last_reply,
     resolve_chat,
 )
@@ -412,6 +413,132 @@ class AskGrokbotTests(unittest.TestCase):
                 self.assertEqual(ask("grokbot", "Hello"), "PONG")
         run.assert_not_called()
         mocked.assert_called_once_with("Hello", chat=None)
+
+    def test_waits_for_heading_after_chat_click(self):
+        desktop = FakeDesktop(heading="Lulu", composer="\n")
+        desktop.primed_reply("ping", "PONG", chat="Drill · ChatGPT")
+        delayed_checks = {"left": 2}
+
+        def runner(args):
+            if args[0] == "click" and "Drill" in args[1]:
+                # Delay updating heading until heading has been polled twice.
+                desktop.calls.append(list(args))
+                return _ok("click", {})
+            if (
+                args[0] == "find"
+                and "--role" in args
+                and args[args.index("--role") + 1] == "heading"
+                and "--name" in args
+                and args[args.index("--name") + 1] == "Drill · ChatGPT"
+            ):
+                if any(c[0] == "click" and "Drill" in c[1] for c in desktop.calls):
+                    if delayed_checks["left"] > 0:
+                        delayed_checks["left"] -= 1
+                        return _ok("find", {"matches": []})
+                    desktop.heading = "Drill · ChatGPT"
+            return desktop(args)
+
+        reply = ask_grokbot(
+            "ping",
+            chat="drill",
+            runner=runner,
+            open_app=lambda _path: None,
+            sleep=lambda _seconds: None,
+            timeout_seconds=5,
+        )
+        self.assertEqual(reply, "PONG")
+        self.assertEqual(delayed_checks["left"], 0)
+
+    def test_waits_for_send_button_after_set_value(self):
+        desktop = FakeDesktop(heading="Lulu", composer="\n")
+        desktop.primed_reply("ping", "PONG")
+        hidden_send = {"left": 2}
+
+        def runner(args):
+            if (
+                args[0] == "find"
+                and "--name" in args
+                and args[args.index("--name") + 1] == "傳送訊息"
+                and hidden_send["left"] > 0
+            ):
+                hidden_send["left"] -= 1
+                return _ok("find", {"matches": []})
+            return desktop(args)
+
+        reply = ask_grokbot(
+            "ping",
+            runner=runner,
+            open_app=lambda _path: None,
+            sleep=lambda _seconds: None,
+            timeout_seconds=5,
+        )
+        self.assertEqual(reply, "PONG")
+        self.assertEqual(hidden_send["left"], 0)
+
+    def test_waits_for_streaming_reply_to_stabilize(self):
+        desktop = FakeDesktop(heading="Lulu", composer="\n")
+        snapshots = [
+            ["你 tell me", "Lulu Part 1"],
+            ["你 tell me", "Lulu Part 1 and Part 2"],
+            ["你 tell me", "Lulu Part 1 and Part 2"],
+        ]
+
+        def runner(args):
+            if desktop._sent and args[0] == "find" and "article" in args:
+                current = snapshots.pop(0) if len(snapshots) > 1 else snapshots[0]
+                return _ok(
+                    "find",
+                    {"matches": [_match(name=item, role="article") for item in current]},
+                )
+            return desktop(args)
+
+        reply = ask_grokbot(
+            "tell me",
+            runner=runner,
+            open_app=lambda _path: None,
+            sleep=lambda _seconds: None,
+            timeout_seconds=5,
+            settle_polls=2,
+        )
+        self.assertEqual(reply, "Part 1 and Part 2")
+
+    def test_transient_find_failure_in_list_and_read_is_retried(self):
+        desktop = FakeDesktop(
+            heading="Lulu",
+            articles=["你 ping", "Lulu PONG"],
+        )
+        button_failures = {"left": 1}
+        article_failures = {"left": 1}
+
+        def runner(args):
+            if args[0] == "find" and "button" in args and button_failures["left"]:
+                button_failures["left"] -= 1
+                return {
+                    "ok": False,
+                    "error": {"message": "Locator traversal returned incomplete evidence"},
+                }
+            if args[0] == "find" and "article" in args and article_failures["left"]:
+                article_failures["left"] -= 1
+                return {
+                    "ok": False,
+                    "error": {"message": "Locator traversal returned incomplete evidence"},
+                }
+            return desktop(args)
+
+        raw = list_sidebar_buttons(
+            runner=runner, open_app=lambda _path: None, sleep=lambda _s: None
+        )
+        self.assertIn("Lulu, 主要 Bot, 工作中", raw)
+        self.assertEqual(button_failures["left"], 0)
+
+        reply = read_last_reply(
+            chat="lulu",
+            runner=runner,
+            open_app=lambda _path: None,
+            sleep=lambda _s: None,
+        )
+        self.assertEqual(reply, "PONG")
+        self.assertEqual(article_failures["left"], 0)
 
 
 if __name__ == "__main__":
